@@ -1,40 +1,81 @@
-name: Build PsyBass (macOS)
+name: PsyBass build (macOS arm64)
 
 on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write   # serve per pubblicare la Release
+
+concurrency:
+  group: psybass-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-mac:
     runs-on: macos-14
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure (Universal: Apple Silicon + Intel)
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Strumenti (ninja + ccache)
+        run: |
+          brew list ninja  >/dev/null 2>&1 || brew install ninja
+          brew list ccache >/dev/null 2>&1 || brew install ccache
 
-      - name: Build
-        run: cmake --build build --config Release --target PsyBass_VST3 PsyBass_Standalone -j 4
+      # JUCE scaricato una volta sola e riusato dalle build successive
+      - name: Cache JUCE
+        id: juce-cache
+        uses: actions/cache@v4
+        with:
+          path: .juce
+          key: juce-8.0.4
 
-      - name: Firma ad-hoc e impacchettamento
+      - name: Scarica JUCE (solo la prima volta)
+        if: steps.juce-cache.outputs.cache-hit != 'true'
+        run: git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git .juce
+
+      # oggetti compilati riusati: le build dopo la prima sono molto piu' veloci
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-psybass-${{ github.sha }}
+          restore-keys: ccache-psybass-
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE=${{ github.workspace }}/.juce
+
+      - name: Build VST3
+        run: cmake --build build --target PsyBass_VST3 -j 4
+
+      - name: Firma ad-hoc e zip
         run: |
           VST3="build/PsyBass_artefacts/Release/VST3/PsyBass.vst3"
-          APP="build/PsyBass_artefacts/Release/Standalone/PsyBass.app"
           codesign --force --deep -s - "$VST3"
-          codesign --force --deep -s - "$APP"
           mkdir -p dist
-          ditto -c -k --keepParent "$VST3" dist/PsyBass-VST3-mac.zip
-          ditto -c -k --keepParent "$APP"  dist/PsyBass-Standalone-mac.zip
+          ditto -c -k --keepParent "$VST3" dist/PsyBass-VST3-mac-arm64.zip
+          ccache -s || true
 
-      - name: Upload VST3
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PsyBass-VST3-mac
-          path: dist/PsyBass-VST3-mac.zip
+          name: PsyBass-VST3-mac-arm64
+          path: dist/PsyBass-VST3-mac-arm64.zip
 
-      - name: Upload Standalone
-        uses: actions/upload-artifact@v4
+      - name: Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: PsyBass-Standalone-mac
-          path: dist/PsyBass-Standalone-mac.zip
+          tag_name: psybass-build-${{ github.run_number }}
+          name: PsyBass build ${{ github.run_number }}
+          body: "PsyBass VST3 per Mac Apple Silicon (arm64). Dopo l'installazione: xattr -cr ~/Library/Audio/Plug-Ins/VST3/PsyBass.vst3"
+          files: dist/PsyBass-VST3-mac-arm64.zip
