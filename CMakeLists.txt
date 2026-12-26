@@ -16,7 +16,7 @@ juce_add_plugin(PsyBass
     COMPANY_NAME "Erreti"
     PLUGIN_MANUFACTURER_CODE Errt
     PLUGIN_CODE PsBs
-    FORMATS VST3 Standalone
+    FORMATS VST3 AU
     PRODUCT_NAME "PsyBass"
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
