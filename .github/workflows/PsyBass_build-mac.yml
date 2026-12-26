@@ -1,0 +1,91 @@
+name: PsyBass build (macOS)
+
+# Due macchine in parallelo: Apple Silicon (arm64) e Intel (binario universale).
+# Se GitHub non ha Mac Apple Silicon liberi, il file universale dell'Intel funziona lo stesso sul tuo M4.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: psybass-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            archs: arm64
+            tag: arm64
+          - runner: macos-15-intel
+            archs: "arm64;x86_64"
+            tag: universal
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Strumenti (ninja + ccache)
+        run: |
+          brew list ninja  >/dev/null 2>&1 || brew install ninja
+          brew list ccache >/dev/null 2>&1 || brew install ccache
+
+      - name: Cache JUCE
+        id: juce-cache
+        uses: actions/cache@v4
+        with:
+          path: .juce
+          key: juce-8.0.4
+
+      - name: Scarica JUCE (solo la prima volta)
+        if: steps.juce-cache.outputs.cache-hit != 'true'
+        run: git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git .juce
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-psybass-${{ matrix.tag }}-${{ github.sha }}
+          restore-keys: ccache-psybass-${{ matrix.tag }}-
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_OSX_ARCHITECTURES=${{ matrix.archs }}" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DFETCHCONTENT_SOURCE_DIR_JUCE=${{ github.workspace }}/.juce
+
+      - name: Build
+        run: cmake --build build --target PsyBass_VST3 PsyBass_AU -j 4
+
+      - name: Firma ad-hoc e zip
+        run: |
+          mkdir -p dist
+          B="build/PsyBass_artefacts/Release/VST3/PsyBass.vst3"; codesign --force --deep -s - "$B"; ditto -c -k --keepParent "$B" "dist/PsyBass-VST3-mac-${{ matrix.tag }}.zip"
+          B="build/PsyBass_artefacts/Release/AU/PsyBass.component"; codesign --force --deep -s - "$B"; ditto -c -k --keepParent "$B" "dist/PsyBass-AU-mac-${{ matrix.tag }}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PsyBass-mac-${{ matrix.tag }}
+          path: dist/*.zip
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: psybass-build-${{ github.run_number }}-${{ matrix.tag }}
+          name: PsyBass build ${{ github.run_number }} (${{ matrix.tag }})
+          body: "PsyBass per Mac. arm64 = Apple Silicon, universal = funziona su tutti i Mac. Dopo l'installazione: sudo xattr -cr sul file."
+          files: dist/*.zip
